@@ -7,6 +7,7 @@ import {
   Alert,
   BackHandler,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -115,6 +116,11 @@ const ABOUT_CURRICULUM_LABEL = 'Müfredat sürümü';
 const ABOUT_CURRICULUM_VERSION = '2026';
 const PRIVACY_POLICY_LABEL = 'Gizlilik Politikası';
 const FEEDBACK_LABEL = 'Geri Bildirim Gönder';
+const FEEDBACK_EMAIL = 'iletisim@puanlab.com';
+const FEEDBACK_A11Y_HINT = 'E-posta uygulamasında geri bildirim mesajı açar';
+const FEEDBACK_ERROR_TITLE = 'E-posta uygulaması açılamadı';
+const FEEDBACK_ERROR_MESSAGE = `Şu an e-posta uygulamasına erişilemiyor. Bize ${FEEDBACK_EMAIL} adresinden ulaşabilirsin.`;
+const FEEDBACK_ERROR_DISMISS = 'Tamam';
 const COMING_SOON_LABEL = 'Yakında';
 
 const SAVE_ACTION = 'Değişiklikleri Kaydet';
@@ -509,6 +515,25 @@ export default function ProfileScreen() {
       }
     }
   }, [restoreFromBackup, repository]);
+
+  const handleSendFeedback = useCallback(async () => {
+    const subject = encodeURIComponent(`PuanLab Geri Bildirim (v${APP_VERSION})`);
+    const url = `mailto:${FEEDBACK_EMAIL}?subject=${subject}`;
+
+    try {
+      await Linking.openURL(url);
+    } catch (error) {
+      if (__DEV__) {
+        console.warn('[Profile] Feedback mail could not be opened', error);
+      }
+
+      if (isMountedRef.current) {
+        Alert.alert(FEEDBACK_ERROR_TITLE, FEEDBACK_ERROR_MESSAGE, [
+          { text: FEEDBACK_ERROR_DISMISS },
+        ]);
+      }
+    }
+  }, []);
 
   // Empty optional targets are shown as "Belirtilmedi".
   const optionalTargetPlaceholder = formatOptionalTarget('');
@@ -912,7 +937,7 @@ export default function ProfileScreen() {
               <AppText variant="body">{ABOUT_CURRICULUM_VERSION}</AppText>
             </View>
 
-            {/* No valid URL or contact address exists yet, so both stay non-pressable. */}
+            {/* Privacy policy URL is not available yet, so it stays non-pressable. */}
             <View style={styles.valueRow}>
               <AppText variant="body" color="secondary">
                 {PRIVACY_POLICY_LABEL}
@@ -922,14 +947,22 @@ export default function ProfileScreen() {
               </AppText>
             </View>
 
-            <View style={styles.valueRow}>
-              <AppText variant="body" color="secondary">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={FEEDBACK_LABEL}
+              accessibilityHint={FEEDBACK_A11Y_HINT}
+              onPress={() => {
+                void handleSendFeedback();
+              }}
+              style={({ pressed }) => [styles.valueRow, styles.feedbackButton, pressed && styles.pressed]}
+            >
+              <AppText variant="body" style={{ color: colors.primary }}>
                 {FEEDBACK_LABEL}
               </AppText>
               <AppText variant="caption" color="secondary">
-                {COMING_SOON_LABEL}
+                {FEEDBACK_EMAIL}
               </AppText>
-            </View>
+            </Pressable>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -1218,6 +1251,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: spacing.md,
+  },
+  feedbackButton: {
+    minHeight: spacing.xxl,
+    paddingVertical: spacing.xs,
   },
   pressed: {
     opacity: 0.85,
