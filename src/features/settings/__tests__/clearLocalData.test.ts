@@ -10,10 +10,12 @@ import {
   CREATE_APP_SETTINGS_TABLE,
   CREATE_PRACTICE_EXAMS_TABLE,
   CREATE_PRACTICE_EXAM_RESULTS_TABLE,
+  CREATE_STUDY_EVENTS_TABLE,
   CREATE_TOPIC_PROGRESS_TABLE,
   CREATE_USER_PROFILE_TABLE,
   PRACTICE_EXAMS_ARCHIVE_BASE_NAME,
   SCHEMA_VERSION,
+  STUDY_EVENTS_ARCHIVE_BASE_NAME,
 } from '@/db/schema';
 import { getExamTotalQuestionCount, TYT_EXAM_DEFINITION } from '@/features/exams';
 import { useExamStore } from '@/store/examStore';
@@ -184,6 +186,7 @@ function seedAll(): void {
   adapter.run(CREATE_PRACTICE_EXAMS_TABLE);
   adapter.run(CREATE_PRACTICE_EXAM_RESULTS_TABLE);
   adapter.run(CREATE_APP_SETTINGS_TABLE);
+  adapter.run(CREATE_STUDY_EVENTS_TABLE);
 
   adapter.run(
     `INSERT INTO user_profile (id, grade_level, score_type, target_department, target_university, onboarding_completed, created_at, updated_at)
@@ -204,6 +207,10 @@ function seedAll(): void {
   adapter.run(
     `INSERT INTO app_settings (key, value, updated_at)
      VALUES ('theme_preference', 'dark', '2026-01-01T00:00:00.000Z');`,
+  );
+  adapter.run(
+    `INSERT INTO study_events (id, topic_id, event_type, occurred_at, previous_status, new_status, created_at)
+     VALUES ('ev1', 'tyt_turkce_1', 'studied', '2026-01-01T00:00:00.000Z', NULL, NULL, '2026-01-01T00:00:00.000Z');`,
   );
 
   adapter.run(`PRAGMA user_version = ${SCHEMA_VERSION};`);
@@ -278,6 +285,29 @@ describe('clearLocalUserData (SQLite scope)', () => {
     await clearLocalUserData(db());
 
     expect(adapter.countOf('app_settings')).toBe(0);
+  });
+
+  it('5b. deletes study_events', async () => {
+    seedAll();
+    expect(adapter.countOf('study_events')).toBe(1);
+
+    await clearLocalUserData(db());
+
+    expect(adapter.countOf('study_events')).toBe(0);
+  });
+
+  it('8b. removes study_events but preserves study_events_legacy_v6', async () => {
+    seedAll();
+    adapter.run(
+      `CREATE TABLE ${STUDY_EVENTS_ARCHIVE_BASE_NAME} (id TEXT PRIMARY KEY, note TEXT);`,
+    );
+    adapter.run(`INSERT INTO ${STUDY_EVENTS_ARCHIVE_BASE_NAME} (id, note) VALUES ('old-1', 'a'), ('old-2', 'b');`);
+
+    await clearLocalUserData(db());
+
+    expect(adapter.countOf('study_events')).toBe(0);
+    expect(adapter.tables()).toContain(STUDY_EVENTS_ARCHIVE_BASE_NAME);
+    expect(adapter.countOf(STUDY_EVENTS_ARCHIVE_BASE_NAME)).toBe(2);
   });
 
   it('6. leaves the schema version unchanged', async () => {

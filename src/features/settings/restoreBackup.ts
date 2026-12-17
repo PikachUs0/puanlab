@@ -23,7 +23,12 @@ export type RestoreBackupOptions = {
 
 async function countRows(
   db: SQLiteDatabase,
-  table: 'user_profile' | 'topic_progress' | 'practice_exams' | 'practice_exam_results',
+  table:
+    | 'user_profile'
+    | 'topic_progress'
+    | 'practice_exams'
+    | 'practice_exam_results'
+    | 'study_events',
 ): Promise<number> {
   const row = await db.getFirstAsync<{ count: number }>(
     `SELECT COUNT(*) AS count FROM ${table};`,
@@ -37,7 +42,7 @@ async function countRows(
  * throws, so the transaction rolls back and the previous data survives.
  */
 async function verifyRestoredRows(db: SQLiteDatabase, backup: PuanLabBackup): Promise<void> {
-  const { profile, topicProgress, practiceExams, settings } = backup.data;
+  const { profile, topicProgress, practiceExams, studyEvents, settings } = backup.data;
   const expectedResults = practiceExams.reduce(
     (total, exam) => total + exam.results.length,
     0,
@@ -47,6 +52,7 @@ async function verifyRestoredRows(db: SQLiteDatabase, backup: PuanLabBackup): Pr
   const topicCount = await countRows(db, 'topic_progress');
   const examCount = await countRows(db, 'practice_exams');
   const resultCount = await countRows(db, 'practice_exam_results');
+  const studyEventCount = await countRows(db, 'study_events');
 
   if (profileCount !== (profile === null ? 0 : 1)) {
     throw new Error('Yedek geri yüklenemedi: profil satırı doğrulanamadı.');
@@ -62,6 +68,10 @@ async function verifyRestoredRows(db: SQLiteDatabase, backup: PuanLabBackup): Pr
 
   if (resultCount !== expectedResults) {
     throw new Error('Yedek geri yüklenemedi: deneme sonuçları doğrulanamadı.');
+  }
+
+  if (studyEventCount !== studyEvents.length) {
+    throw new Error('Yedek geri yüklenemedi: çalışma olayları doğrulanamadı.');
   }
 
   const themeRow = await db.getFirstAsync<{ value: string }>(
@@ -99,7 +109,7 @@ export async function restoreBackup({
   }
 
   const restored = validation.backup;
-  const { profile, topicProgress, practiceExams, settings } = restored.data;
+  const { profile, topicProgress, practiceExams, studyEvents, settings } = restored.data;
   const themeUpdatedAt = now().toISOString();
 
   await db.withTransactionAsync(async () => {
@@ -109,6 +119,7 @@ export async function restoreBackup({
     await db.runAsync('DELETE FROM topic_progress;');
     await db.runAsync('DELETE FROM user_profile;');
     await db.runAsync('DELETE FROM app_settings WHERE key = ?;', [THEME_PREFERENCE_KEY]);
+    await db.runAsync('DELETE FROM study_events;');
 
     if (profile !== null) {
       await db.runAsync(
@@ -167,6 +178,23 @@ export async function restoreBackup({
           [exam.id, result.lessonId, result.correct, result.incorrect, result.blank, result.net],
         );
       }
+    }
+
+    for (const event of studyEvents) {
+      await db.runAsync(
+        `INSERT INTO study_events
+           (id, topic_id, event_type, occurred_at, previous_status, new_status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?);`,
+        [
+          event.id,
+          event.topicId,
+          event.eventType,
+          event.occurredAt,
+          event.previousStatus,
+          event.newStatus,
+          event.createdAt,
+        ],
+      );
     }
 
     await db.runAsync(

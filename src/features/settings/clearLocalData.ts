@@ -15,6 +15,7 @@ export const USER_DATA_TABLES = [
   'topic_progress',
   'user_profile',
   'app_settings',
+  'study_events',
 ] as const;
 
 export type UserDataTable = (typeof USER_DATA_TABLES)[number];

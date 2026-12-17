@@ -3,12 +3,19 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import {
   createSqliteAppSettingsRepository,
   createSqlitePracticeExamRepository,
+  createSqliteStudyEventRepository,
   createSqliteTopicProgressRepository,
   createSqliteUserProfileRepository,
 } from '@/db/repositories';
 import { SCHEMA_VERSION } from '@/db/schema';
 import { sortExamsNewestFirst } from '@/features/exams/examCalculations';
-import type { PracticeExam, ThemePreference, TopicProgress, UserProfile } from '@/types';
+import type {
+  PracticeExam,
+  StudyEvent,
+  ThemePreference,
+  TopicProgress,
+  UserProfile,
+} from '@/types';
 
 import {
   BACKUP_FORMAT,
@@ -31,6 +38,7 @@ type BackupSnapshot = {
   profile: UserProfile | null;
   topicProgress: TopicProgress[];
   practiceExams: PracticeExam[];
+  studyEvents: StudyEvent[];
   themePreference: ThemePreference;
 };
 
@@ -58,6 +66,7 @@ export async function buildBackupSnapshot({
   const profileRepository = createSqliteUserProfileRepository(db);
   const topicProgressRepository = createSqliteTopicProgressRepository(db);
   const practiceExamRepository = createSqlitePracticeExamRepository(db);
+  const studyEventRepository = createSqliteStudyEventRepository(db);
   const appSettingsRepository = createSqliteAppSettingsRepository(db);
 
   // Held in an object because the snapshot is assigned inside the transaction
@@ -70,9 +79,10 @@ export async function buildBackupSnapshot({
     const profile = await profileRepository.getProfile();
     const topicProgress = await topicProgressRepository.getAll();
     const practiceExams = await practiceExamRepository.getAll();
+    const studyEvents = await studyEventRepository.getAll();
     const themePreference = await appSettingsRepository.getThemePreference();
 
-    holder.snapshot = { profile, topicProgress, practiceExams, themePreference };
+    holder.snapshot = { profile, topicProgress, practiceExams, studyEvents, themePreference };
   });
 
   const snapshot = holder.snapshot;
@@ -92,6 +102,7 @@ export async function buildBackupSnapshot({
       profile: snapshot.profile,
       topicProgress: [...snapshot.topicProgress].sort(compareTopicIds),
       practiceExams: sortExamsNewestFirst(snapshot.practiceExams),
+      studyEvents: snapshot.studyEvents,
       settings: { themePreference: snapshot.themePreference },
     },
   };

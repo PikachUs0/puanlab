@@ -7,6 +7,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import {
   createSqliteAppSettingsRepository,
   createSqlitePracticeExamRepository,
+  createSqliteStudyEventRepository,
   createSqliteTopicProgressRepository,
   createSqliteUserProfileRepository,
 } from '@/db/repositories';
@@ -14,10 +15,12 @@ import {
   CREATE_APP_SETTINGS_TABLE,
   CREATE_PRACTICE_EXAMS_TABLE,
   CREATE_PRACTICE_EXAM_RESULTS_TABLE,
+  CREATE_STUDY_EVENTS_TABLE,
   CREATE_TOPIC_PROGRESS_TABLE,
   CREATE_USER_PROFILE_TABLE,
   PRACTICE_EXAMS_ARCHIVE_BASE_NAME,
   SCHEMA_VERSION,
+  STUDY_EVENTS_ARCHIVE_BASE_NAME,
 } from '@/db/schema';
 import { canAccessRoute } from '@/features/onboarding/routeProtection';
 import { useExamStore } from '@/store/examStore';
@@ -28,6 +31,8 @@ import type {
   GradeLevel,
   PracticeExam,
   ScoreType,
+  StudyEvent,
+  StudyEventType,
   ThemePreference,
   TopicProgress,
   TopicStatus,
@@ -104,6 +109,16 @@ type SettingsRow = {
   key: string;
   value: string;
   updated_at: string;
+};
+
+type StudyEventRow = {
+  id: string;
+  topic_id: string;
+  event_type: string;
+  occurred_at: string;
+  previous_status: string | null;
+  new_status: string | null;
+  created_at: string;
 };
 
 /**
@@ -290,14 +305,45 @@ const CURRENT_EXAM: PracticeExam = {
   updatedAt: '2026-01-10T09:00:00.000Z',
 };
 
+function makeStudiedEvent(
+  overrides: Partial<StudyEvent> = {},
+): StudyEvent {
+  return {
+    id: 'event-studied-1',
+    topicId: 'tyt_turkce_paragraf',
+    eventType: 'studied',
+    occurredAt: '2026-02-05T10:00:00.000Z',
+    previousStatus: null,
+    newStatus: null,
+    createdAt: '2026-02-05T10:00:01.000Z',
+    ...overrides,
+  };
+}
+
+function makeStatusChangedEvent(
+  overrides: Partial<StudyEvent> = {},
+): StudyEvent {
+  return {
+    id: 'event-status-1',
+    topicId: 'tyt_turkce_paragraf',
+    eventType: 'status_changed',
+    occurredAt: '2026-02-06T10:00:00.000Z',
+    previousStatus: 'learning',
+    newStatus: 'practice',
+    createdAt: '2026-02-06T10:00:01.000Z',
+    ...overrides,
+  };
+}
+
 type BackupOverrides = {
   profile?: UserProfile | null;
   topicProgress?: TopicProgress[];
   practiceExams?: PracticeExam[];
+  studyEvents?: StudyEvent[];
   themePreference?: ThemePreference;
 };
 
-/** Fresh, valid, fully deterministic backup document. */
+/** Fresh, valid, fully deterministic backup document (current format version). */
 function makeBackup(overrides: BackupOverrides = {}): PuanLabBackup {
   return {
     format: BACKUP_FORMAT,
@@ -313,7 +359,27 @@ function makeBackup(overrides: BackupOverrides = {}): PuanLabBackup {
         makeRestoredTopicProgress('tyt_turkce_paragraf', 'practice'),
       ],
       practiceExams: overrides.practiceExams ?? [makeRestoredExam()],
+      studyEvents: overrides.studyEvents ?? [
+        makeStatusChangedEvent(),
+        makeStudiedEvent(),
+      ],
       settings: { themePreference: overrides.themePreference ?? 'dark' },
+    },
+  };
+}
+
+/** Legacy v1 document: the `studyEvents` key is absent. */
+function makeV1Backup(overrides: BackupOverrides = {}): Record<string, unknown> {
+  const backup = makeBackup(overrides);
+
+  return {
+    ...backup,
+    formatVersion: 1,
+    data: {
+      profile: backup.data.profile,
+      topicProgress: backup.data.topicProgress,
+      practiceExams: backup.data.practiceExams,
+      settings: backup.data.settings,
     },
   };
 }
@@ -333,6 +399,7 @@ function createSchema(): void {
     CREATE_PRACTICE_EXAMS_TABLE,
     CREATE_PRACTICE_EXAM_RESULTS_TABLE,
     CREATE_APP_SETTINGS_TABLE,
+    CREATE_STUDY_EVENTS_TABLE,
   ]) {
     adapter.run(statement);
   }
@@ -344,6 +411,7 @@ type SeedData = {
   profile: UserProfile | null;
   topicProgress?: TopicProgress[];
   exams?: PracticeExam[];
+  studyEvents?: StudyEvent[];
   themePreference?: ThemePreference;
 };
 
@@ -352,6 +420,7 @@ async function seedDatabase({
   profile,
   topicProgress = [],
   exams = [],
+  studyEvents = [],
   themePreference = 'system',
 }: SeedData): Promise<void> {
   createSchema();
@@ -366,6 +435,10 @@ async function seedDatabase({
 
   for (const exam of exams) {
     await createSqlitePracticeExamRepository(db()).create(exam);
+  }
+
+  for (const event of studyEvents) {
+    await createSqliteStudyEventRepository(db()).create(event);
   }
 
   await createSqliteAppSettingsRepository(db(), { now: () => FIXED_NOW }).setThemePreference(
@@ -396,6 +469,13 @@ function readResultRows(): ResultRow[] {
 
 function readSettingsRows(): SettingsRow[] {
   return adapter.rows<SettingsRow>('SELECT key, value, updated_at FROM app_settings ORDER BY key;');
+}
+
+function readStudyEventRows(): StudyEventRow[] {
+  return adapter.rows<StudyEventRow>(
+    `SELECT id, topic_id, event_type, occurred_at, previous_status, new_status, created_at
+       FROM study_events ORDER BY id;`,
+  );
 }
 
 function dumpActiveTables(): Record<string, unknown[]> {
@@ -480,12 +560,13 @@ describe('backup generation', () => {
 
     expect(backup).toMatchObject({
       format: 'puanlab-backup',
-      formatVersion: 1,
+      formatVersion: 2,
       exportedAt: FIXED_NOW.toISOString(),
       appVersion: '0.1.0',
       schemaVersion: SCHEMA_VERSION,
       curriculumVersion: 2026,
     });
+    expect(backup.data.studyEvents).toEqual([]);
     expect(Object.keys(backup).sort()).toEqual([
       'appVersion',
       'curriculumVersion',
@@ -505,6 +586,7 @@ describe('backup generation', () => {
     expect(backup.data.profile).toBeNull();
     expect(backup.data.topicProgress).toEqual([]);
     expect(backup.data.practiceExams).toEqual([]);
+    expect(backup.data.studyEvents).toEqual([]);
     expect(parseBackup(backup).valid).toBe(true);
   });
 
@@ -555,6 +637,19 @@ describe('backup generation', () => {
 
     expect(backup.data.settings).toEqual({ themePreference: 'dark' });
   });
+
+  it('6b. exports study events newest first with every field intact', async () => {
+    await seedDatabase({
+      profile: makeCurrentProfile(),
+      studyEvents: [makeStudiedEvent(), makeStatusChangedEvent()],
+    });
+
+    const backup = await buildBackupSnapshot({ db: db(), now: () => FIXED_NOW });
+
+    expect(backup.formatVersion).toBe(2);
+    expect(backup.data.studyEvents).toEqual([makeStatusChangedEvent(), makeStudiedEvent()]);
+    expect(parseBackup(backup).valid).toBe(true);
+  });
 });
 
 /* ------------------------------------------------------------------ */
@@ -579,7 +674,7 @@ describe('backup validation', () => {
   });
 
   it('10. rejects a newer format version with the calm message', () => {
-    const document: Record<string, unknown> = { ...makeBackup(), formatVersion: 2 };
+    const document: Record<string, unknown> = { ...makeBackup(), formatVersion: 3 };
 
     expect(parseBackup(document)).toEqual({
       valid: false,
@@ -663,6 +758,77 @@ describe('backup validation', () => {
     const oversized = 'a'.repeat(MAX_BACKUP_BYTES + 1);
 
     expect(parseBackupText(oversized)).toEqual(INVALID_RESULT);
+  });
+
+  it('20a. rejects a v2 backup without a studyEvents array', () => {
+    const backup = makeBackup();
+    const data: Record<string, unknown> = { ...backup.data };
+    delete data.studyEvents;
+
+    expect(parseBackup({ ...backup, data })).toEqual(INVALID_RESULT);
+  });
+
+  it('20b. accepts a v1 backup without studyEvents and defaults it to []', () => {
+    const result = parseBackup(makeV1Backup());
+
+    expect(result.valid).toBe(true);
+    if (result.valid) {
+      expect(result.backup.formatVersion).toBe(2);
+      expect(result.backup.data.studyEvents).toEqual([]);
+    }
+  });
+
+  it('20c. rejects duplicate study event ids', () => {
+    const backup = makeBackup({
+      studyEvents: [
+        makeStudiedEvent(),
+        makeStudiedEvent({ occurredAt: '2026-02-07T10:00:00.000Z' }),
+      ],
+    });
+
+    expect(parseBackup(backup)).toEqual(INVALID_RESULT);
+  });
+
+  it('20d. rejects an empty study event topic id', () => {
+    const backup = makeBackup({ studyEvents: [makeStudiedEvent({ topicId: '   ' })] });
+
+    expect(parseBackup(backup)).toEqual(INVALID_RESULT);
+  });
+
+  it('20e. rejects an unknown study event type', () => {
+    const backup = makeBackup({
+      studyEvents: [makeStudiedEvent({ eventType: 'archived' as StudyEventType })],
+    });
+
+    expect(parseBackup(backup)).toEqual(INVALID_RESULT);
+  });
+
+  it('20f. rejects an invalid status combination for status_changed', () => {
+    const sameStatus = makeStatusChangedEvent({ newStatus: 'learning' });
+    const missingStatus = makeStatusChangedEvent({ newStatus: null });
+    const badStatus = makeStatusChangedEvent({ newStatus: 'done' as TopicStatus });
+
+    expect(parseBackup(makeBackup({ studyEvents: [sameStatus] }))).toEqual(INVALID_RESULT);
+    expect(parseBackup(makeBackup({ studyEvents: [missingStatus] }))).toEqual(INVALID_RESULT);
+    expect(parseBackup(makeBackup({ studyEvents: [badStatus] }))).toEqual(INVALID_RESULT);
+  });
+
+  it('20g. rejects a study event with a malformed timestamp', () => {
+    const badOccurred = makeStudiedEvent({ occurredAt: '5 Şubat 2026' });
+    const badCreated = makeStudiedEvent({ createdAt: 'not-a-date' });
+
+    expect(parseBackup(makeBackup({ studyEvents: [badOccurred] }))).toEqual(INVALID_RESULT);
+    expect(parseBackup(makeBackup({ studyEvents: [badCreated] }))).toEqual(INVALID_RESULT);
+  });
+
+  it('20h. accepts a study event whose topic id is unknown to the curriculum', () => {
+    const retired = makeStudiedEvent({ topicId: 'tyt_retired_topic_2099' });
+    const result = parseBackup(makeBackup({ studyEvents: [retired] }));
+
+    expect(result.valid).toBe(true);
+    if (result.valid) {
+      expect(result.backup.data.studyEvents).toEqual([retired]);
+    }
   });
 });
 
@@ -950,5 +1116,62 @@ describe('backup restore', () => {
     expect(adapter.transactionCount).toBe(1);
     expect(runner.isRunning()).toBe(false);
     expect(adapter.countOf('practice_exams')).toBe(1);
+  });
+
+  it('31. restores a v1 backup with empty study events and clears existing rows', async () => {
+    await seedCurrentUserData();
+    await createSqliteStudyEventRepository(db()).create(
+      makeStudiedEvent({ id: 'event-existing' }),
+    );
+    expect(adapter.countOf('study_events')).toBe(1);
+
+    await restoreBackup({
+      db: db(),
+      backup: makeV1Backup() as unknown as PuanLabBackup,
+      applyThemePreference: jest.fn(),
+      now: () => FIXED_NOW,
+    });
+
+    expect(readStudyEventRows()).toEqual([]);
+    expect(adapter.countOf('study_events')).toBe(0);
+    expect(readProfileRows()).toHaveLength(1);
+  });
+
+  it('32. round-trips v2 study events verbatim and preserves study_events_legacy_v6', async () => {
+    await seedCurrentUserData();
+    adapter.run(
+      `CREATE TABLE ${STUDY_EVENTS_ARCHIVE_BASE_NAME} (id TEXT PRIMARY KEY, note TEXT);`,
+    );
+    adapter.run(`INSERT INTO ${STUDY_EVENTS_ARCHIVE_BASE_NAME} (id, note) VALUES ('old-1', 'a'), ('old-2', 'b');`);
+
+    await restoreBackup({
+      db: db(),
+      backup: makeBackup(),
+      applyThemePreference: jest.fn(),
+      now: () => FIXED_NOW,
+    });
+
+    expect(readStudyEventRows()).toEqual([
+      {
+        id: 'event-status-1',
+        topic_id: 'tyt_turkce_paragraf',
+        event_type: 'status_changed',
+        occurred_at: '2026-02-06T10:00:00.000Z',
+        previous_status: 'learning',
+        new_status: 'practice',
+        created_at: '2026-02-06T10:00:01.000Z',
+      },
+      {
+        id: 'event-studied-1',
+        topic_id: 'tyt_turkce_paragraf',
+        event_type: 'studied',
+        occurred_at: '2026-02-05T10:00:00.000Z',
+        previous_status: null,
+        new_status: null,
+        created_at: '2026-02-05T10:00:01.000Z',
+      },
+    ]);
+    expect(adapter.tables()).toContain(STUDY_EVENTS_ARCHIVE_BASE_NAME);
+    expect(adapter.countOf(STUDY_EVENTS_ARCHIVE_BASE_NAME)).toBe(2);
   });
 });
