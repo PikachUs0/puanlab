@@ -13,16 +13,19 @@ import {
 import { AppText, Screen } from '@/components';
 import { listAllCurricula } from '@/data/curriculum';
 import {
+  buildWeeklySummary,
   formatRelativeStudyLabel,
   selectHomeState,
   selectLatestExamSummary,
   selectPriorityReviews,
   selectStaleTopics,
   selectTopicsStudiedToday,
+  useWeeklyStudyEvents,
   type HomeTopicItem,
   type HomeTopicSection,
   type LatestExamSummary,
   type TopicsStudiedToday,
+  type WeeklySummary,
 } from '@/features/home';
 import {
   examSelectors,
@@ -62,6 +65,12 @@ const TOPIC_PROMPT_MESSAGE =
   'Çalıştığın bir konuyu işaretlediğinde tekrar durumlarını burada görebilirsin.';
 const TOPIC_PROMPT_ACTION = 'Konu İşaretle';
 const ADD_EXAM_ACTION = 'Yeni Deneme Ekle';
+const WEEKLY_SUMMARY_TITLE = 'Son 7 Gün';
+const WEEKLY_LOADING_MESSAGE = 'Özet yükleniyor...';
+const WEEKLY_ERROR_MESSAGE = 'Haftalık özet yüklenemedi';
+const WEEKLY_RETRY_ACTION = 'Tekrar dene';
+const WEEKLY_EMPTY_MESSAGE =
+  'Son 7 günde kayıtlı çalışma veya deneme yok. Hazır olduğunda küçük bir adımla başlayabilirsin.';
 
 /** Subtle "shadow-sm" surface elevation shared by the header and cards. */
 const SURFACE_SHADOW: ViewStyle = {
@@ -102,6 +111,21 @@ export default function HomeScreen() {
   const examsById = useExamStore(examSelectors.examsById);
   const examsHydrated = useExamStore(examSelectors.isHydrated);
   const examCount = useExamStore(examSelectors.examCount);
+
+  const {
+    events: studyEvents,
+    now: weeklyNow,
+    loading: weeklyLoading,
+    error: weeklyError,
+    reload: reloadWeekly,
+  } = useWeeklyStudyEvents();
+
+  const exams = useMemo(() => Object.values(examsById), [examsById]);
+
+  const weeklySummary = useMemo(
+    () => buildWeeklySummary({ events: studyEvents, exams, now: weeklyNow }),
+    [studyEvents, exams, weeklyNow],
+  );
 
   // The curriculum is static and bundled, so the full lesson catalogue resolves
   // synchronously and every selector below reuses the same reference.
@@ -215,6 +239,15 @@ export default function HomeScreen() {
               </AppText>
             )}
           </View>
+        ) : null}
+
+        {homeState !== 'noData' ? (
+          <WeeklySummaryCard
+            summary={weeklySummary}
+            loading={weeklyLoading}
+            error={weeklyError}
+            onRetry={reloadWeekly}
+          />
         ) : null}
 
         {latestExamState.status === 'loading' ? (
@@ -405,6 +438,98 @@ function DailySummary({ studiedToday }: DailySummaryProps) {
         </AppText>
       ) : null}
     </>
+  );
+}
+
+type WeeklySummaryCardProps = {
+  summary: WeeklySummary;
+  loading: boolean;
+  error: boolean;
+  onRetry: () => void;
+};
+
+/**
+ * "Son 7 Gün": a calm weekly overview. There are no streaks or targets — only
+ * what was recorded in the last seven local days.
+ */
+function WeeklySummaryCard({ summary, loading, error, onRetry }: WeeklySummaryCardProps) {
+  const { colors } = useTheme();
+
+  const footer =
+    summary.uniqueTopicCount > 0
+      ? `Son 7 günde ${summary.activeDayCount} farklı günde hareket var · ${summary.uniqueTopicCount} konu`
+      : `Son 7 günde ${summary.activeDayCount} farklı günde hareket var`;
+
+  return (
+    <View style={[styles.card, SURFACE_SHADOW, { backgroundColor: colors.surface }]}>
+      <AppText variant="subtitle">{WEEKLY_SUMMARY_TITLE}</AppText>
+
+      {error ? (
+        <>
+          <AppText variant="body" color="secondary">
+            {WEEKLY_ERROR_MESSAGE}
+          </AppText>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={WEEKLY_RETRY_ACTION}
+            onPress={onRetry}
+            style={({ pressed }) => [
+              styles.retryButton,
+              { borderColor: colors.border, backgroundColor: colors.background },
+              pressed && styles.pressed,
+            ]}
+          >
+            <AppText variant="body" color="primary">
+              {WEEKLY_RETRY_ACTION}
+            </AppText>
+          </Pressable>
+        </>
+      ) : loading ? (
+        <AppText variant="body" color="secondary">
+          {WEEKLY_LOADING_MESSAGE}
+        </AppText>
+      ) : !summary.hasActivity ? (
+        <AppText variant="body" color="secondary">
+          {WEEKLY_EMPTY_MESSAGE}
+        </AppText>
+      ) : (
+        <>
+          <View style={styles.weeklyTiles}>
+            <WeeklyStatTile label="Çalışma kaydı" value={summary.studiedCount} />
+            <WeeklyStatTile label="Durum değişimi" value={summary.statusChangedCount} />
+            <WeeklyStatTile label="Deneme" value={summary.examCount} />
+          </View>
+          <AppText variant="caption" color="secondary">
+            {footer}
+          </AppText>
+        </>
+      )}
+    </View>
+  );
+}
+
+type WeeklyStatTileProps = {
+  label: string;
+  value: number;
+};
+
+function WeeklyStatTile({ label, value }: WeeklyStatTileProps) {
+  const { colors } = useTheme();
+
+  return (
+    <View
+      style={[
+        styles.weeklyTile,
+        { backgroundColor: colors.background, borderColor: colors.border },
+      ]}
+    >
+      <AppText variant="title" style={styles.weeklyTileValue}>
+        {value}
+      </AppText>
+      <AppText variant="caption" color="secondary" style={styles.weeklyTileLabel}>
+        {label}
+      </AppText>
+    </View>
   );
 }
 
@@ -661,6 +786,34 @@ const styles = StyleSheet.create({
   },
   centeredText: {
     textAlign: 'center',
+  },
+  weeklyTiles: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  weeklyTile: {
+    flex: 1,
+    alignItems: 'center',
+    gap: spacing.xs,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: spacing.xs,
+    paddingVertical: spacing.sm,
+  },
+  weeklyTileValue: {
+    fontWeight: typography.subtitle.fontWeight,
+  },
+  weeklyTileLabel: {
+    textAlign: 'center',
+  },
+  retryButton: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: spacing.xxl,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
   },
   todayList: {
     gap: spacing.xs,

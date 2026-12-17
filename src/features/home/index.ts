@@ -38,3 +38,13 @@ export {
   STALE_AFTER_DAYS,
   type StaleStatus,
 } from './reviewThresholds';
+export {
+  useWeeklyStudyEvents,
+  type UseWeeklyStudyEventsResult,
+} from './useWeeklyStudyEvents';
+export {
+  WEEKLY_SUMMARY_DAYS,
+  buildWeeklySummary,
+  type WeeklySummary,
+  type WeeklySummaryInput,
+} from './weeklySummary';
