@@ -8,7 +8,9 @@ import { topicSelectors, useTopicStore } from '@/store';
 import { spacing, typography, useTheme } from '@/theme';
 import type { ExamType, TopicStatus } from '@/types';
 
+import { formatStudyEventItem } from './topicHistory';
 import { useTopicProgressActions } from './topicProgressHooks';
+import { useTopicHistory } from './useTopicHistory';
 
 /** The five permitted MVP study states, in design order. */
 const STATUS_OPTIONS: readonly { value: TopicStatus; label: string }[] = [
@@ -18,6 +20,17 @@ const STATUS_OPTIONS: readonly { value: TopicStatus; label: string }[] = [
   { value: 'review', label: 'Tekrar' },
   { value: 'strong', label: 'Güçlü' },
 ];
+
+/** Same labels as the status grid, reused for history transition rows. */
+const STATUS_LABELS = STATUS_OPTIONS.reduce<Record<TopicStatus, string>>(
+  (labels, option) => ({ ...labels, [option.value]: option.label }),
+  {} as Record<TopicStatus, string>,
+);
+
+const HISTORY_INITIAL_COUNT = 5;
+const HISTORY_PAGE_SIZE = 10;
+const HISTORY_EMPTY_MESSAGE =
+  'Henüz kayıtlı hareket yok. Çalıştığında veya durum değiştirdiğinde burada görünür.';
 
 const TR_MONTHS: readonly string[] = [
   'Ocak',
@@ -109,6 +122,7 @@ export function TopicDetailSheet({ visible, examType, selection, onClose }: Topi
         />
         {selection ? (
           <TopicDetailContent
+            visible={visible}
             examType={examType}
             selection={selection}
             bottomInset={insets.bottom}
@@ -121,6 +135,7 @@ export function TopicDetailSheet({ visible, examType, selection, onClose }: Topi
 }
 
 type TopicDetailContentProps = {
+  visible: boolean;
   examType: ExamType;
   selection: TopicSelection;
   bottomInset: number;
@@ -128,6 +143,7 @@ type TopicDetailContentProps = {
 };
 
 function TopicDetailContent({
+  visible,
   examType,
   selection,
   bottomInset,
@@ -140,6 +156,43 @@ function TopicDetailContent({
 
   const [feedback, setFeedback] = useState<string | null>(null);
   const feedbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const [historyRefreshToken, setHistoryRefreshToken] = useState(0);
+  const [visibleHistoryCount, setVisibleHistoryCount] = useState(HISTORY_INITIAL_COUNT);
+  const lastHistoryTopicId = useRef(selection.topicId);
+
+  // Actions update the store only after the transaction commits, so a change
+  // in the committed status or study date is the reliable refresh signal.
+  const progressSignal = `${progress?.status ?? 'not_started'}|${progress?.lastStudiedAt ?? ''}`;
+  const lastProgressSignal = useRef(progressSignal);
+
+  useEffect(() => {
+    if (lastHistoryTopicId.current !== selection.topicId) {
+      lastHistoryTopicId.current = selection.topicId;
+      lastProgressSignal.current = progressSignal;
+      return;
+    }
+
+    if (lastProgressSignal.current !== progressSignal) {
+      lastProgressSignal.current = progressSignal;
+      setHistoryRefreshToken((token) => token + 1);
+    }
+  }, [selection.topicId, progressSignal]);
+
+  useEffect(() => {
+    setVisibleHistoryCount(HISTORY_INITIAL_COUNT);
+  }, [selection.topicId, visible]);
+
+  const history = useTopicHistory({
+    topicId: selection.topicId,
+    enabled: visible,
+    refreshToken: historyRefreshToken,
+  });
+
+  const historyItems = history.events
+    .slice(0, visibleHistoryCount)
+    .map((event) => formatStudyEventItem(event, STATUS_LABELS));
+  const hasMoreHistory = history.events.length > visibleHistoryCount;
 
   useEffect(
     () => () => {
@@ -303,6 +356,81 @@ function TopicDetailContent({
             </AppText>
           ) : null}
         </View>
+
+        <View style={styles.field}>
+          <AppText variant="caption" color="secondary" style={styles.fieldLabel}>
+            Çalışma Geçmişi
+          </AppText>
+
+          {history.loading && history.events.length === 0 ? (
+            <AppText variant="caption" color="secondary">
+              Geçmiş yükleniyor...
+            </AppText>
+          ) : history.error ? (
+            <View style={styles.historyMessage}>
+              <AppText variant="caption" color="secondary">
+                Geçmiş yüklenemedi
+              </AppText>
+              <Pressable
+                accessibilityRole="button"
+                onPress={history.reload}
+                style={({ pressed }) => [
+                  styles.secondaryButton,
+                  { backgroundColor: `${colors.primary}0D` },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <AppText variant="body" color="primary" style={styles.secondaryButtonLabel}>
+                  Tekrar dene
+                </AppText>
+              </Pressable>
+            </View>
+          ) : history.events.length === 0 ? (
+            <AppText variant="caption" color="secondary">
+              {HISTORY_EMPTY_MESSAGE}
+            </AppText>
+          ) : (
+            <View style={styles.historyList}>
+              {historyItems.map((item) => (
+                <View
+                  key={item.id}
+                  style={[styles.historyRow, { backgroundColor: `${colors.primary}0D` }]}
+                >
+                  <Ionicons name={item.icon} size={20} color={colors.secondary} />
+                  <View style={styles.historyRowText}>
+                    <AppText variant="body" style={styles.historyRowTitle}>
+                      {item.title}
+                    </AppText>
+                    {item.subtitle ? (
+                      <AppText variant="caption" color="secondary">
+                        {item.subtitle}
+                      </AppText>
+                    ) : null}
+                    <AppText variant="caption" color="secondary">
+                      {item.timestamp}
+                    </AppText>
+                  </View>
+                </View>
+              ))}
+
+              {hasMoreHistory ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setVisibleHistoryCount((count) => count + HISTORY_PAGE_SIZE)}
+                  style={({ pressed }) => [
+                    styles.secondaryButton,
+                    { backgroundColor: `${colors.primary}0D` },
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <AppText variant="body" color="primary" style={styles.secondaryButtonLabel}>
+                    Daha fazla göster
+                  </AppText>
+                </Pressable>
+              ) : null}
+            </View>
+          )}
+        </View>
       </ScrollView>
     </View>
   );
@@ -443,6 +571,39 @@ const styles = StyleSheet.create({
   },
   feedback: {
     textAlign: 'center',
+    fontWeight: typography.subtitle.fontWeight,
+  },
+  historyMessage: {
+    alignItems: 'flex-start',
+    gap: spacing.xs,
+  },
+  historyList: {
+    gap: spacing.sm,
+  },
+  historyRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
+    borderRadius: 12,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  historyRowText: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  historyRowTitle: {
+    fontWeight: typography.subtitle.fontWeight,
+  },
+  secondaryButton: {
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 12,
+    paddingHorizontal: spacing.md,
+  },
+  secondaryButtonLabel: {
     fontWeight: typography.subtitle.fontWeight,
   },
   pressed: {
